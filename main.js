@@ -1,11 +1,6 @@
-import {
-  ChartToTSEvent,
-  ColumnType,
-  getChartContext,
-} from '@thoughtspot/ts-chart-sdk';
+import { ChartToTSEvent, ColumnType, getChartContext } from '@thoughtspot/ts-chart-sdk';
 import _ from 'lodash';
 import numeral from 'numeral';
-
 
 const visualPropKeyMap = {
   0: 'numberFormat',
@@ -14,32 +9,33 @@ const visualPropKeyMap = {
   3: 'Options',
 };
 
-let userNumberFormat = '0.0'; // Default format if not specified by the user
+let userNumberFormat = '0.0'; 
 
 const userNumberFormatter = (value, format) => {
   return numeral(value).format(format);
 };
 
-
 // ✅ Number formatter with full currency and abbreviations (for KPI and comparison values)
 const numberFormatterWithCurrency = (value, format = '') => {
+  if (value === null || value === undefined) return '';
   if (!format) return value.toString();
   let formattedValue = numeral(value).format(format);
 
-  if (value > 1000000000 || value < -1000000000) {
+  const absValue = Math.abs(value);
+  if (absValue >= 1000000000) {
     formattedValue = numeral(value / 1000000000).format(format) + 'B';
-  } else if (value > 1000000 || value < -1000000) {
+  } else if (absValue >= 1000000) {
     formattedValue = numeral(value / 1000000).format(format) + 'M';
-  } else if (value > 1000 || value < -1000) {
+  } else if (absValue >= 1000) {
     formattedValue = numeral(value / 1000).format(format) + 'K';
   }
-  
+
   return formattedValue;
 };
 
-
 // ✅ Formatter WITHOUT currency, but controls abbreviation for Change% and BPS
 const numberFormatterNoCurrency = (value, format = '', isChangeOrBps = false) => {
+  if (value === null || value === undefined) return '';
   if (!format) return value.toString();
 
   let formattedValue = numeral(value).format(format);
@@ -47,13 +43,13 @@ const numberFormatterNoCurrency = (value, format = '', isChangeOrBps = false) =>
   // Remove currency symbols, keeping decimal precision
   formattedValue = formattedValue.replace(/[^0-9.,-]/g, '');
 
-  // ✅ ONLY apply K/M/B for comparison values, NOT for Change% or BPS
+  const absValue = Math.abs(value);
   if (!isChangeOrBps) {
-    if (value > 1000000000 || value < -1000000000) {
+    if (absValue >= 1000000000) {
       formattedValue = numeral(value / 1000000000).format(format) + 'B';
-    } else if (value > 1000000 || value < -1000000) {
+    } else if (absValue >= 1000000) {
       formattedValue = numeral(value / 1000000).format(format) + 'M';
-    } else if (value > 1000 || value < -1000) {
+    } else if (absValue >= 1000) {
       formattedValue = numeral(value / 1000).format(format) + 'K';
     }
   }
@@ -61,61 +57,57 @@ const numberFormatterNoCurrency = (value, format = '', isChangeOrBps = false) =>
   return formattedValue;
 };
 
-
-
-
-
-
 function getDataForColumn(column, dataArr) {
   const idx = _.findIndex(dataArr.columns, (colId) => column.id === colId);
   return _.map(dataArr.dataValue, (row) => row[idx]);
 }
 
-
-
-
 function calculateKpiValues(chartModel, showVariance) {
   showVariance = chartModel.visualProps.Variance;
-  console.log('Variance setting in KPI Calculation:', showVariance); // ✅ Logs before calculations
-
   const dataArr = chartModel.data?.[0]?.data ?? [];
+  const comparisonDataArr = chartModel.data?.[1]?.data ?? [];
+
   const measureColumns = _.filter(
-      chartModel.columns,
-      (col) => col.type === ColumnType.MEASURE
+    chartModel.columns,
+    (col) => col.type === ColumnType.MEASURE
   );
 
-  if (measureColumns.length === 0 || dataArr.length === 0)
-      return { mainKpiValue: 0, measures: [] };
+  if (measureColumns.length === 0 || dataArr.length === 0) {
+    return { mainKpiValue: 0, measures: [] };
+  }
 
-  const configDimensions = chartModel.config?.chartConfig?.[1]?.dimensions ?? 
-                           chartModel.config?.chartConfig?.[0]?.dimensions ?? [];
-
+  const configDimensions = chartModel.config?.chartConfig?.[0]?.dimensions ?? [];
   const mainKpiColumn = configDimensions.find((it) => it.key === 'x');
   const mainKpiColumnId = mainKpiColumn?.columns?.[0]?.id;
-  const mainKpiValue = mainKpiColumnId ? _.sum(getDataForColumn(mainKpiColumn.columns[0], dataArr)) : 0;
 
-  const comparisonMeasures = measureColumns.filter((col) =>
-      col.id !== mainKpiColumnId &&
-      configDimensions.some(dimension => dimension.columns.some(c => c.id === col.id))
-  );
+  // Aggregate the main KPI value from the primary data set (index 0)
+  const mainKpiValue = mainKpiColumnId
+    ? _.sum(getDataForColumn(mainKpiColumn.columns[0], dataArr))
+    : 0;
 
-  const measures = comparisonMeasures.map((col) => {
-      const value = _.sum(getDataForColumn(col, dataArr));
+  // Aggregate the comparison value from the second data set (index 1)
+  const comparisonValue = mainKpiColumnId
+    ? _.sum(getDataForColumn(mainKpiColumn.columns[0], comparisonDataArr))
+    : 0;
 
-      const variance = (value == null) ? null : mainKpiValue - value;      // ✅ Compute variance correctly
+  const variance = (mainKpiValue == null || comparisonValue == null) ? null : mainKpiValue - comparisonValue;
+  const change = showVariance
+    ? mainKpiValue - comparisonValue
+    : comparisonValue !== 0 ? ((mainKpiValue - comparisonValue) / Math.abs(comparisonValue)) * 100 : 0;
+  const bps = change * 100;
 
-      const change = showVariance 
-          ? mainKpiValue - value // ✅ Show absolute variance if checked
-          : mainKpiValue !== 0 ? ((mainKpiValue - value) / Math.abs(value)) * 100 : 0; // ✅ Show % change if unchecked
+  const comparisonMeasures = [
+    {
+      label: 'Previous Period', // Static label for the comparison
+      value: comparisonValue,
+      variance,
+      change,
+      bps,
+    },
+  ];
 
-      const bps = (change * 100); // ✅ Compute BPS
-
-      return { label: col.name, value, change,variance,bps };
-  });
-
-  return { mainKpiValue, measures };
+  return { mainKpiValue, measures: comparisonMeasures };
 }
-
 
 function updateKpiContainer(measures, mainKpiValue, format, isVarianceChecked, isBpsChecked) {
   // ✅ Format the Main KPI Value (Always with currency)
@@ -126,23 +118,20 @@ function updateKpiContainer(measures, mainKpiValue, format, isVarianceChecked, i
 
   measures.forEach((measure) => {
     let displayValue;
-    let formattedComparisonValue = numberFormatterWithCurrency(measure.value, format); // ✅ Keep currency
+    let formattedComparisonValue = numberFormatterWithCurrency(measure.value, format);
 
     if (isVarianceChecked) {
-      displayValue = (measure.variance == null || measure.variance === 0) ? '' : numberFormatterWithCurrency(measure.variance, format);
+      displayValue = (measure.variance == null) ? '' : numberFormatterWithCurrency(measure.variance, format);
     } else if (isBpsChecked) {
-      displayValue = numberFormatterNoCurrency(measure.bps, format, true) + " bps"; // ✅ No currency, no K/M/B
+      displayValue = numberFormatterNoCurrency(measure.bps, format, true) + " bps";
     } else {
-      displayValue = numberFormatterNoCurrency(measure.change, format, true) + '%'; // ✅ No currency, no K/M/B
+      displayValue = numberFormatterNoCurrency(measure.change, format, true) + '%';
     }
 
     // ✅ Correct logic for positive/negative styling
-    const changeClass = (isVarianceChecked ? measure.variance > 0 : isBpsChecked ? measure.bps > 0 : measure.change > 0)
-      ? 'kpi-positive'
-      : 'kpi-negative';
-    const arrow = (isVarianceChecked ? measure.variance > 0 : isBpsChecked ? measure.bps > 0 : measure.change > 0) 
-      ? '↑' 
-      : '↓';
+    const changeValue = isVarianceChecked ? measure.variance : isBpsChecked ? measure.bps : measure.change;
+    const changeClass = changeValue > 0 ? 'kpi-positive' : 'kpi-negative';
+    const arrow = changeValue > 0 ? '↑' : '↓';
 
     // ✅ Create KPI Measure Row
     const measureDiv = document.createElement('div');
@@ -150,16 +139,13 @@ function updateKpiContainer(measures, mainKpiValue, format, isVarianceChecked, i
 
     measureDiv.innerHTML = `
       <span class="${changeClass}">${arrow} ${displayValue}</span>
-      <span class="comparisonKPIAbsoluteValue">(${formattedComparisonValue})</span> 
+      <span class="comparisonKPIAbsoluteValue">(${formattedComparisonValue})</span>
       <span class="comparisonKPIName">vs. ${measure.label}</span>
     `;
 
     kpiContainer.appendChild(measureDiv);
   });
 }
-
-
-
 
 function insertCustomFont(customFontFaces) {
   customFontFaces.forEach((it) => {
@@ -176,7 +162,6 @@ async function render(ctx) {
     insertCustomFont(appConfig.styleConfig.customFontFaces);
   }
 
-  // Read number format and variance checkbox value
   const numberFormat = chartModel.visualProps.numberFormat || userNumberFormat;
   const isVarianceChecked = chartModel.visualProps.Variance || false;
   const isBpsChecked = chartModel.visualProps.bps || false;
@@ -184,10 +169,6 @@ async function render(ctx) {
   const kpiValues = calculateKpiValues(chartModel);
   updateKpiContainer(kpiValues.measures, kpiValues.mainKpiValue, numberFormat, isVarianceChecked, isBpsChecked);
 }
-
-
-
-
 
 const renderChart = async (ctx) => {
   try {
@@ -203,9 +184,8 @@ const renderChart = async (ctx) => {
 (async () => {
   const ctx = await getChartContext({
     getDefaultChartConfig: (chartModel) => {
-      const cols = chartModel.columns;
       const measureColumns = _.filter(
-        cols,
+        chartModel.columns,
         (col) => col.type === ColumnType.MEASURE
       );
       const axisConfig = {
@@ -215,24 +195,24 @@ const renderChart = async (ctx) => {
             key: 'x',
             columns: measureColumns.length > 0 ? [measureColumns[0]] : [],
           },
-          {
-            key: 'y',
-            columns: measureColumns.length > 1 ? measureColumns.slice(1) : [],
-          },
         ],
       };
       return [axisConfig];
     },
     getQueriesFromChartConfig: (chartConfig) => {
-      return chartConfig.map((config) =>
-        _.reduce(
-          config.dimensions,
-          (acc, dimension) => ({
-            queryColumns: [...acc.queryColumns, ...dimension.columns],
-          }),
-          { queryColumns: [] }
-        )
-      );
+      return chartConfig.map((config) => {
+        const mainKpiColumn = config.dimensions.find((it) => it.key === 'x');
+        const measureColumns = mainKpiColumn?.columns ?? [];
+
+        if (measureColumns.length === 0) {
+          return { queryColumns: [] };
+        }
+
+        // Return a single query for the main measure
+        // ThoughtSpot will automatically handle the time-series comparison
+        // based on Liveboard filters and its internal time-series functions.
+        return { queryColumns: measureColumns };
+      });
     },
     renderChart,
     chartConfigEditorDefinition: [
@@ -240,8 +220,7 @@ const renderChart = async (ctx) => {
         key: 'column',
         label: 'Custom Column',
         descriptionText:
-          'This chart accepts only measures. At least 2 measures are required. Measure in the Main KPI will show the value displayed as big number.' +
-          'The measures under Comparison measures will appear under the main KPI along with variance(s).',
+          'This chart accepts a single measure. It will automatically compare the selected time period with the previous period.',
         columnSections: [
           {
             key: 'x',
@@ -250,13 +229,6 @@ const renderChart = async (ctx) => {
             allowMeasureColumns: true,
             allowTimeSeriesColumns: true,
             maxColumnCount: 1,
-          },
-          {
-            key: 'y',
-            label: 'Comparison measures',
-            allowAttributeColumns: false,
-            allowMeasureColumns: true,
-            allowTimeSeriesColumns: false,
           },
         ],
       },
@@ -270,38 +242,30 @@ const renderChart = async (ctx) => {
           label: 'Number Format',
         },
         {
-          key: 'Change%', // ✅ Default checked
+          key: 'Change%',
           type: 'checkbox',
           defaultValue: true,
-          label: ' Click to select Change%',
+          label: 'Show % Change',
         },
         {
           key: 'Variance',
           type: 'checkbox',
           defaultValue: false,
-          label: 'Click to select Variance',
+          label: 'Show Variance',
         },
         {
           key: 'bps',
           type: 'checkbox',
           defaultValue: false,
-          label: 'Click to select bps',
+          label: 'Show bps',
         },
       ],
     },
     onPropChange: (propKey, propValue) => {
       if (propKey === 'numberFormat') {
         userNumberFormat = propValue || '0.0';
-        console.log('Number format updated to:', userNumberFormat); // Debugging line
-        renderChart(ctx); // Re-render the chart with the new format
-      }  else if (propKey === 'Change%') {
-        console.log('Variance checkbox state changed:', propValue);
         renderChart(ctx);
-      }  else if (propKey === 'Variance') {
-        console.log('Variance checkbox state changed:', propValue);
-        renderChart(ctx);
-      }  else if (propKey === 'bps') {
-        console.log('BPS checkbox state changed:', propValue);
+      } else if (propKey === 'Change%' || propKey === 'Variance' || propKey === 'bps') {
         renderChart(ctx);
       } else if (propKey === 'columnOrder' || propKey.startsWith('column')) {
         renderChart(ctx);
